@@ -154,10 +154,25 @@ export class AxonModuleServer {
         return res.status(404).json({ error: 'Module not found' });
       }
       
+      const hostHeader = req.get('host');
+      const protocol = req.protocol === 'https' ? 'wss' : 'ws';
+      const port = this.config.port || 3000;
+      let hotReloadUrl: string | undefined;
+
+      if (this.config.hotReload) {
+        if (hostHeader) {
+          const [hostname] = hostHeader.split(':');
+          const hotReloadPort = port + 1;
+          hotReloadUrl = `${protocol}://${hostname}:${hotReloadPort}`;
+        } else {
+          hotReloadUrl = `${protocol}://localhost:${port + 1}`;
+        }
+      }
+
       res.json({
         ...moduleDef.manifest,
         main: `${req.baseUrl}/${req.params.module}/module`,
-        hotReload: this.config.hotReload ? `${req.baseUrl}/ws/hot-reload` : undefined
+        hotReload: hotReloadUrl
       });
     });
     
@@ -196,8 +211,14 @@ export class AxonModuleServer {
     // Hot reload info
     if (this.config.hotReload) {
       this.router.get('/ws/hot-reload', (req, res) => {
+        const hostHeader = req.get('host');
+        const protocol = req.protocol === 'https' ? 'wss' : 'ws';
+        const port = (this.config.port || 3000) + 1;
+        const url = hostHeader
+          ? `${protocol}://${hostHeader.split(':')[0]}:${port}`
+          : `${protocol}://localhost:${port}`;
         res.json({
-          url: `ws://localhost:${(this.config.port || 3000) + 1}`,
+          url,
           protocol: 'hot-reload'
         });
       });
