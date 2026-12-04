@@ -6,10 +6,11 @@
 
 import express, { Express, Router } from 'express';
 import { readFileSync, existsSync } from 'fs';
-import { join } from 'path';
+import { isAbsolute, relative, resolve } from 'path';
 import WebSocket from 'ws';
 import { createHash } from 'crypto';
 import { transformSync } from 'esbuild';
+import { assertSafeModuleName, resolveSafeModulePath } from './path-safety';
 
 export interface ModuleDefinition {
   name: string;
@@ -21,6 +22,8 @@ export interface AxonModuleServerConfig {
   port?: number;
   hotReload?: boolean;
   corsOrigin?: string;
+  /** Optional root directory confining all registered module paths. */
+  modulesDir?: string;
 }
 
 export interface SourceDir {
@@ -40,20 +43,36 @@ export class AxonModuleServer {
     this.setupRoutes();
   }
   
+  private resolveConfiguredPath(name: string, inputPath: string): string {
+    if (typeof inputPath !== 'string' || !inputPath.trim() || inputPath.includes('\0')) {
+      throw new Error(`Invalid module path for "${name}"`);
+    }
+    if (!this.config.modulesDir) {
+      return resolve(inputPath);
+    }
+    const candidate = isAbsolute(inputPath)
+      ? relative(resolve(this.config.modulesDir), resolve(inputPath))
+      : inputPath;
+    return resolveSafeModulePath(this.config.modulesDir, candidate);
+  }
+
   /**
    * Add a module to be served
    */
   addModule(name: string, definition: ModuleDefinition): void {
-    this.modules.set(name, definition);
+    assertSafeModuleName(name);
+    const safePath = this.resolveConfiguredPath(name, definition.path);
+    const normalizedDef: ModuleDefinition = { ...definition, path: safePath };
+    this.modules.set(name, normalizedDef);
     
     // Load and cache the module
-    if (existsSync(definition.path)) {
-      const content = readFileSync(definition.path, 'utf-8');
+    if (existsSync(safePath)) {
+      const content = readFileSync(safePath, 'utf-8');
       const hash = createHash('md5').update(content).digest('hex');
       this.moduleCache.set(name, { content, hash });
       
       // Update manifest with hash
-      definition.manifest.hash = hash;
+      normalizedDef.manifest.hash = hash;
     }
   }
   
@@ -61,18 +80,20 @@ export class AxonModuleServer {
    * Register a module to be served (deprecated, use addModule)
    */
   registerModule(name: string, modulePath: string, manifest: any): void {
+    assertSafeModuleName(name);
+    const safePath = this.resolveConfiguredPath(name, modulePath);
     this.modules.set(name, {
       name,
-      path: modulePath,
+      path: safePath,
       manifest: {
         ...manifest,
-        hash: this.getModuleHash(modulePath)
+        hash: this.getModuleHash(safePath)
       }
     });
     
     // Load and cache the module
-    if (existsSync(modulePath)) {
-      const content = readFileSync(modulePath, 'utf-8');
+    if (existsSync(safePath)) {
+      const content = readFileSync(safePath, 'utf-8');
       const hash = createHash('md5').update(content).digest('hex');
       this.moduleCache.set(name, { content, hash });
     }
@@ -83,8 +104,9 @@ export class AxonModuleServer {
    */
   async addSourceDirectory(dir: string, manifests: Record<string, any>): Promise<void> {
     for (const [name, manifest] of Object.entries(manifests)) {
+      assertSafeModuleName(name);
       const fileName = name.replace(/-/g, '_') + '.ts';
-      const modulePath = join(dir, fileName);
+      const modulePath = resolveSafeModulePath(dir, fileName);
       
       if (existsSync(modulePath)) {
         this.addModule(name, {
@@ -107,7 +129,8 @@ export class AxonModuleServer {
     manifest: any;
   }>): void {
     for (const module of modules) {
-      const modulePath = join(dir, module.file);
+      assertSafeModuleName(module.name);
+      const modulePath = resolveSafeModulePath(dir, module.file);
       this.registerModule(module.name, modulePath, module.manifest);
     }
   }
@@ -149,6 +172,11 @@ export class AxonModuleServer {
     
     // Module manifests
     this.router.get('/:module/manifest', (req, res) => {
+      try {
+        assertSafeModuleName(req.params.module);
+      } catch {
+        return res.status(400).json({ error: 'Invalid module name' });
+      }
       const moduleDef = this.modules.get(req.params.module);
       if (!moduleDef) {
         return res.status(404).json({ error: 'Module not found' });
@@ -179,6 +207,11 @@ export class AxonModuleServer {
     // Module code
     this.router.get('/:module/module', (req, res) => {
       try {
+        try {
+          assertSafeModuleName(req.params.module);
+        } catch {
+          return res.status(400).json({ error: 'Invalid module name' });
+        }
         const module = this.moduleCache.get(req.params.module);
         if (!module) {
           return res.status(404).json({ error: 'Module not found' });
