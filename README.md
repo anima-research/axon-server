@@ -1,5 +1,9 @@
 # AXON Module Server
 
+> **Deprecated / Legacy Package**
+>
+> `@connectome/axon-server` belongs to the superseded Connectome-TS / AXON architecture. New Connectome development uses standard npm/ESM extensions in [connectome-host](https://github.com/anima-research/connectome-host) and **MCPL v0.5** servers via [`@animalabs/mcpl-core`](https://github.com/anima-research/mcpl-core-ts). This repository is retained for reference and legacy maintenance.
+
 A reusable TypeScript module server for dynamically serving and transpiling modules with hot reload support. Originally built for the Connectome project but usable in any application that needs dynamic module loading.
 
 ## Features
